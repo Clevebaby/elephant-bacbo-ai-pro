@@ -13,7 +13,6 @@ from telegram.ext import (
     ContextTypes
 )
 
-
 # =====================================
 # CONFIGURAÇÕES
 # =====================================
@@ -28,7 +27,6 @@ STREAM_URL = BASE + "/stream"
 
 HISTORY_SIZE = 20
 
-# Guardar apenas PLAYER e BANKER
 history = deque(maxlen=HISTORY_SIZE)
 
 seen_ids = set()
@@ -46,7 +44,7 @@ if not LYNX_KEY:
 
 
 # =====================================
-# TELEGRAM / START
+# START
 # =====================================
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -117,22 +115,16 @@ def add_round(result):
     round_id = result.get("id")
     outcome = result.get("outcome")
 
-    if not round_id:
-        return
-
-    if round_id in seen_ids:
+    if not round_id or round_id in seen_ids:
         return
 
     if outcome not in ("player", "banker", "tie"):
         return
 
     seen_ids.add(round_id)
-
     last_id = round_id
 
-    # Excluir empates do histórico
     if outcome in ("player", "banker"):
-
         history.append(outcome)
 
     print(
@@ -144,7 +136,7 @@ def add_round(result):
 
 
 # =====================================
-# CARREGAR ÚLTIMOS RESULTADOS
+# CARREGAR HISTÓRICO
 # =====================================
 
 async def load_history(client):
@@ -163,25 +155,20 @@ async def load_history(client):
 
     history.clear()
     seen_ids.clear()
-
     last_id = None
 
-    # API entrega do mais recente para o mais antigo.
-    # Inverter para construir o histórico corretamente.
-
     for result in reversed(results):
-
         add_round(result)
 
     print(
-        "HISTÓRICO INICIALIZADO:",
+        "HISTÓRICO CARREGADO:",
         len(history),
         "resultados decisivos"
     )
 
 
 # =====================================
-# RECUPERAR RESULTADOS PERDIDOS
+# RECUPERAR HISTÓRICO
 # =====================================
 
 async def recover_history(client):
@@ -194,10 +181,7 @@ async def recover_history(client):
 
     response = await client.get(
         RESULTS_URL,
-        params={
-            "after": last_id,
-            "limit": 250
-        },
+        params={"limit": 250},
         headers={"x-api-key": LYNX_KEY}
     )
 
@@ -205,8 +189,7 @@ async def recover_history(client):
 
     results = response.json().get("data", [])
 
-    for result in results:
-
+    for result in reversed(results):
         add_round(result)
 
     print("SINCRONIZAÇÃO CONCLUÍDA.")
@@ -219,9 +202,7 @@ async def recover_history(client):
 def calculate_signal():
 
     if len(history) < HISTORY_SIZE:
-
         print("Aguardando 20 resultados decisivos.")
-
         return None
 
     player = history.count("player")
@@ -234,11 +215,9 @@ def calculate_signal():
     )
 
     if player > banker:
-
         return "🔵 PLAYER"
 
     if banker > player:
-
         return "🔴 BANKER"
 
     return None
@@ -267,7 +246,7 @@ async def send_signal(application, signal):
 
 
 # =====================================
-# PROCESSAR EVENTOS DA API
+# PROCESSAR EVENTOS
 # =====================================
 
 async def process_event(application, event, body):
@@ -275,13 +254,11 @@ async def process_event(application, event, body):
     if event == "ready":
 
         for result in body.get("missed") or []:
-
             add_round(result)
 
         current = body.get("data")
 
         if current:
-
             add_round(current)
 
     elif event == "round":
@@ -289,17 +266,17 @@ async def process_event(application, event, body):
         result = body.get("data")
 
         if result:
-
             add_round(result)
 
     elif event == "phase":
 
         phase = body.get("phase")
 
-        if phase != "betting":
+        # Evento de preparação do resultado
+        if phase != "resolving":
             return
 
-        ref = body.get("ref")
+        ref = body.get("roundId")
 
         if not ref or ref in sent_refs:
             return
@@ -309,14 +286,9 @@ async def process_event(application, event, body):
         signal = calculate_signal()
 
         if signal:
-
-            await send_signal(
-                application,
-                signal
-            )
+            await send_signal(application, signal)
 
         else:
-
             print(
                 "SEM INDICAÇÃO: histórico insuficiente "
                 "ou contagem empatada."
@@ -328,7 +300,7 @@ async def process_event(application, event, body):
 
     elif event == "closed":
 
-        print("STREAM FECHADO POR OUTRA CONEXÃO.")
+        print("STREAM FECHADO.")
 
 
 # =====================================
@@ -354,10 +326,7 @@ async def listen_lynx(application):
                 timeout=timeout
             ) as client:
 
-                # Carregar histórico inicial
-
                 if not history:
-
                     await load_history(client)
 
                 headers = {
@@ -365,18 +334,12 @@ async def listen_lynx(application):
                     "accept": "text/event-stream"
                 }
 
-                if last_id:
-
-                    headers["last-event-id"] = last_id
-
                 print("A ABRIR STREAM LYNXMETRICS...")
 
                 async with client.stream(
                     "GET",
                     STREAM_URL,
-                    params={
-                        "phases": "1"
-                    },
+                    params={"phases": "1"},
                     headers=headers
                 ) as response:
 
@@ -393,10 +356,9 @@ async def listen_lynx(application):
                         )
 
                         await asyncio.sleep(10)
-
                         continue
 
-                    print("STREAM CONECTADO COM SUCESSO!")
+                    print("STREAM CONECTADO!")
 
                     event = None
                     data_lines = []
@@ -427,10 +389,7 @@ async def listen_lynx(application):
 
                                 elif event == "closed":
 
-                                    print(
-                                        "Outra conexão substituiu este stream."
-                                    )
-
+                                    print("STREAM ENCERRADO.")
                                     return
 
                                 else:
@@ -441,28 +400,14 @@ async def listen_lynx(application):
                                         body
                                     )
 
-                                # Atualizar último ID recebido
-                                if event == "round":
-
-                                    result = body.get("data")
-
-                                    if result:
-
-                                        last_id = result.get("id")
-
                             event = None
                             data_lines = []
 
         except Exception as error:
 
-            print(
-                "ERRO STREAM:",
-                repr(error)
-            )
+            print("ERRO STREAM:", repr(error))
 
-        print(
-            "A tentar reconectar à LynxMetrics..."
-        )
+        print("A RECONECTAR À LYNXMETRICS...")
 
         await asyncio.sleep(5)
 
@@ -495,13 +440,10 @@ def main():
         CommandHandler("teste", teste)
     )
 
-    print(
-        "🐘 ELEPHANTBET BAC BO IA PRO INICIADO!"
-    )
+    print("🐘 ELEPHANTBET BAC BO IA PRO INICIADO!")
 
     app.run_polling()
 
 
 if __name__ == "__main__":
-
     main()
