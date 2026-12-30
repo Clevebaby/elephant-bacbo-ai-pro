@@ -3,6 +3,9 @@ name: ELEPHANTBET BAC BO IA PRO
 on:
   workflow_dispatch:
 
+  schedule:
+    - cron: "0 */5 * * *"
+
 concurrency:
   group: elephant-bacbo-ai-pro
   cancel-in-progress: true
