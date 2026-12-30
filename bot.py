@@ -443,3 +443,119 @@ async def process_event(application, event, body):
 # =====================================
 
 async def
+listen_lynx(application):
+
+    global history_loaded
+
+    timeout = httpx.Timeout(
+        connect=15,
+        read=None,
+        write=15,
+        pool=15
+    )
+
+    while True:
+
+        try:
+
+            async with httpx.AsyncClient(
+                timeout=timeout
+            ) as client:
+
+                if not history_loaded:
+                    await load_history(client)
+
+                headers = {
+                    "x-api-key": LYNX_KEY,
+                    "accept": "text/event-stream"
+                }
+
+                if last_id:
+                    headers["last-event-id"] = last_id
+
+                logger.info("A ABRIR STREAM...")
+
+                async with client.stream(
+                    "GET",
+                    STREAM_URL,
+                    params={"phases": "1"},
+                    headers=headers
+                ) as response:
+
+                    response.raise_for_status()
+
+                    logger.info("STREAM CONECTADO!")
+
+                    event = None
+                    data_lines = []
+
+                    async for line in response.aiter_lines():
+
+                        if line.startswith("event:"):
+                            event = line.split(":", 1)[1].strip()
+
+                        elif line.startswith("data:"):
+                            data_lines.append(
+                                line.split(":", 1)[1].lstrip()
+                            )
+
+                        elif line == "":
+
+                            if event and data_lines:
+
+                                body = json.loads(
+                                    "\n".join(data_lines)
+                                )
+
+                                await process_event(
+                                    application,
+                                    event,
+                                    body
+                                )
+
+                            event = None
+                            data_lines = []
+
+        except Exception as error:
+
+            logger.exception("ERRO STREAM: %s", error)
+
+        logger.info("A RECONECTAR EM 5 SEGUNDOS...")
+
+        await asyncio.sleep(5)
+
+
+# =====================================
+# INICIALIZAÇÃO
+# =====================================
+
+async def post_init(application):
+
+    load_data()
+
+    application.create_task(
+        listen_lynx(application)
+    )
+
+
+def main():
+
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .post_init(post_init)
+        .build()
+    )
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("teste", teste))
+    app.add_handler(CommandHandler("status", status))
+    app.add_handler(CommandHandler("stats", statistics))
+
+    logger.info("🐘 ELEPHANTBET BAC BO IA PRO V2.0 INICIADO!")
+
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
